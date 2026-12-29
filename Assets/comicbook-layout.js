@@ -50,9 +50,7 @@ class LayoutManager extends BaseManager {
 
             this.initializePanelTemplates();
             this.initializeLayoutTemplates();
-            this.createDefaultPage();
             this.setupEventHandlers();
-            this.setupCanvasInteraction();
             this.isInitialized = true;
 
             this.log('Layout Manager initialized successfully');

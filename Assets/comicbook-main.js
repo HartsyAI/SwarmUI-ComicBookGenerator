@@ -361,16 +361,10 @@ class DataHelper {
      * Load from backend
      */
     static async load(endpoint, params = {}) {
-        try {
-            if (typeof genericRequest === 'function') {
-                return await genericRequest(endpoint, params, (response) => response?.data ?? response);
-            }
-            console.log(`TODO: Load from ${endpoint}`, params);
-            return null;
-        } catch (e) {
-            console.error('[DataHelper.load] Failed:', e);
-            throw e;
-        }
+        return new Promise((resolve, reject) => {
+            genericRequest(endpoint, params, response => resolve(response?.data ?? response), 0,
+                message => reject(new Error(message)));
+        });
     }
 
     /**
@@ -526,9 +520,6 @@ class ComicBookGenerator {
     }
 
     async loadOrCreateProject() {
-        // TODO (C# backend): Implement 'GetLastProject' endpoint and wire DataHelper.load to genericRequest.
-        // Example direct usage if bypassing DataHelper:
-        // const existingProject = await genericRequest('GetLastProject', {});
         const existingProject = await DataHelper.load('GetLastProject');
 
         if (existingProject) {
@@ -618,31 +609,13 @@ class ComicBookGenerator {
     }
 }
 
-// Initialize when DOM is ready
-let comicBookGenerator = null;
-
-const initializeComicBook = async () => {
-    try {
-        const root = document.getElementById('comicbook-generator');
-        if (!root) {
-            setTimeout(initializeComicBook, 1000);
-            return;
-        }
-
-        comicBookGenerator = new ComicBookGenerator();
-        await comicBookGenerator.initialize();
-
-    } catch (error) {
-        console.error('[CBG] Failed to initialize:', error);
-    }
-};
-
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initializeComicBook);
-} else {
-    setTimeout(initializeComicBook, 100);
-}
-
-// Make available globally
 window.ComicBookGenerator = ComicBookGenerator;
-window.comicBookGenerator = comicBookGenerator;
+
+/** The project request needs the new SwarmUI session, even if the page has a session cookie. */
+sessionReadyCallbacks.push(async () => {
+    if (window.comicBookGenerator || !document.getElementById('comicbook-generator') || !permissions.hasPermission('comicbook_project')) {
+        return;
+    }
+    window.comicBookGenerator = new ComicBookGenerator();
+    await window.comicBookGenerator.initialize();
+});
