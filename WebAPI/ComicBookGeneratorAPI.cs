@@ -65,10 +65,24 @@ public static class ComicBookGeneratorAPI
     /// <summary>Validate the sections the editor expects before replacing a saved project.</summary>
     private static bool ValidProject(JObject project)
     {
+        HashSet<string> ids = new();
         return project["projectInfo"] is JObject info && info["id"]?.Type == JTokenType.String
-            && project["characters"] is JArray characters && characters.All(c => c is JObject && c["id"]?.Type == JTokenType.String)
-            && project["story"] is JObject && project["publication"] is JObject
+            && !string.IsNullOrWhiteSpace((string)info["id"])
+            && project["characters"] is JArray characters && characters.All(c => c is JObject && c["id"]?.Type == JTokenType.String
+                && !string.IsNullOrWhiteSpace((string)c["id"]) && ids.Add((string)c["id"]))
+            && project["story"] is JObject story && story["setting"] is null or JObject
+            && story["themes"] is null or JArray && story["subGenres"] is null or JArray
+            && ValidMap(story["characterArcs"]) && ValidMap(story["characterScreenTime"])
+            && project["publication"] is JObject publication && ValidMap(publication["qualityChecks"])
             && project["layout"] is JObject layout && (!layout.HasValues || ValidLayout(layout));
+    }
+
+    /// <summary>JavaScript Map requires pairs and silently drops duplicate keys when loading.</summary>
+    private static bool ValidMap(JToken data)
+    {
+        HashSet<string> keys = new();
+        return data is null || data is JArray entries && entries.All(entry => entry is JArray { Count: 2 }
+            && entry[0].Type == JTokenType.String && keys.Add((string)entry[0]));
     }
 
     /// <summary>Require a selectable page index for the supplied pages.</summary>
@@ -144,7 +158,8 @@ public static class ComicBookGeneratorAPI
             if (layout is not null)
             {
                 project = previous;
-                project["layout"] = layout;
+                project["layout"]["pages"] = layout["pages"];
+                project["layout"]["currentPage"] = layout["currentPage"];
             }
             else if (!user.HasPermission(ComicBookPermissions.PermLayout) && !JToken.DeepEquals(previous["layout"], project["layout"]))
             {

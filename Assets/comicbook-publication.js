@@ -81,10 +81,13 @@ class PublicationManager extends BaseManager {
             this.setReadingMode(e.target.value);
         });
         this.main.eventManager.on('cbg-fullscreen-reader', 'click', () => this.toggleFullscreen());
-        this.main.eventManager.on('cbg-panel-guide', 'click', () => this.togglePanelGuide());
-
-        // Navigation controls (document-level)
-        document.addEventListener('keydown', (e) => this.handleKeyboardNavigation(e));
+        this.main.eventManager.on('cbg-preview-canvas', 'keydown', e => this.handleKeyboardNavigation(e));
+        this.main.eventManager.delegate('cbg-preview-navigator-content', '.page-thumb', 'click', (e, thumb) => {
+            this.goToPage(parseInt(thumb.dataset.pageIndex));
+        });
+        this.main.eventManager.delegate('cbg-preview-navigator-content', '.review-toggle', 'click', (e, button) => {
+            this.toggleReviewStatus(button.dataset.review);
+        });
 
         // Zoom controls
         this.main.eventManager.on('cbg-zoom-level', 'change', (e) => {
@@ -108,7 +111,7 @@ class PublicationManager extends BaseManager {
             'End': () => this.goToLastPage(),
             'f': () => this.toggleFullscreen(),
             'g': () => this.togglePanelGuide(),
-            'Escape': () => this.exitFullscreen()
+            'Escape': () => this.exitFullscreenMode()
         };
 
         this.keyboardShortcuts = shortcuts;
@@ -121,6 +124,8 @@ class PublicationManager extends BaseManager {
         try {
             this.log('Rendering publication interface...');
 
+            document.getElementById('cbg-reading-mode').value = this.currentReadingMode;
+            document.getElementById('cbg-zoom-level').value = this.zoomLevel;
             await this.renderNavigationPanel();
             await this.renderMainReader();
             await this.runQualityChecks();
@@ -130,11 +135,18 @@ class PublicationManager extends BaseManager {
         }
     }
 
+    /** Keep metadata and review controls usable while the reader is unfinished. */
+    renderMainReader() {
+        getRequiredElementById('cbg-preview-content').textContent = translate('The comic preview is unavailable in this version.');
+        document.getElementById('cbg-fullscreen-reader').disabled = true;
+    }
+
     /**
      * <summary>Render the navigation and tools panel</summary>
      */
     async renderNavigationPanel() {
         const container = getRequiredElementById('cbg-preview-navigator-content');
+        this.updatePublicationSettings();
 
         this.log('Rendering publication navigation panel...');
 
@@ -148,20 +160,10 @@ class PublicationManager extends BaseManager {
             html += '<div class="navigator-section" style="margin-bottom: 1.5rem;">';
             html += '<h4 style="margin-bottom: 1rem;">Reading Experience</h4>';
 
-            html += makeDropdownInput(null, 'cbg-reading-mode', 'reading_mode', 'Reading Mode',
-                'How to display the comic',
-                ['single-page', 'double-page', 'continuous-scroll', 'panel-by-panel'],
-                this.currentReadingMode);
-
             html += makeDropdownInput(null, 'cbg-reading-direction', 'reading_direction', 'Reading Direction',
                 'Page reading direction',
                 ['ltr', 'rtl'],
                 this.readingDirection);
-
-            html += '<div class="d-flex" style="gap: 0.5rem; margin: 1rem 0;">';
-            html += '<button class="basic-button small-button" id="cbg-fullscreen-reader">📖 Fullscreen Reader</button>';
-            html += '<button class="basic-button small-button" id="cbg-panel-guide">🎯 Panel Guide</button>';
-            html += '</div>';
 
             html += '</div>';
 
@@ -275,7 +277,7 @@ class PublicationManager extends BaseManager {
                 ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Horror', 'Mystery', 'Romance', 'Sci-Fi', 'Superhero', 'Slice of Life'],
                 this.publicationMeta.genre);
 
-            html += makeDropdownInput(null, 'cbg-age-rating', 'age_rating', 'Age Rating',
+            html += makeDropdownInput(null, 'cbg-pub-age-rating', 'pub_age_rating', 'Age Rating',
                 'Target audience age rating',
                 ['All Ages', 'Teen (13+)', 'Mature (17+)', 'Adult (18+)'],
                 this.publicationMeta.ageRating);
@@ -777,15 +779,6 @@ class PublicationManager extends BaseManager {
         const container = document.getElementById('cbg-preview-navigator-content');
         if (!container) return;
 
-        // Page thumbnail navigation
-        container.addEventListener('click', (e) => {
-            const thumb = e.target.closest('.page-thumb');
-            if (thumb) {
-                const pageIndex = parseInt(thumb.dataset.pageIndex);
-                this.goToPage(pageIndex);
-            }
-        });
-
         // Navigation buttons
         const navButtons = {
             'cbg-first-page': () => this.goToFirstPage(),
@@ -812,14 +805,6 @@ class PublicationManager extends BaseManager {
             if (btn) btn.addEventListener('click', action);
         });
 
-        // Review toggles
-        container.addEventListener('click', (e) => {
-            if (e.target.classList.contains('review-toggle')) {
-                const reviewType = e.target.dataset.review;
-                this.toggleReviewStatus(reviewType);
-            }
-        });
-
         // Publication metadata
         const metadataBtn = container.querySelector('#cbg-pub-metadata');
         if (metadataBtn) {
@@ -836,9 +821,7 @@ class PublicationManager extends BaseManager {
         inputs.forEach(input => {
             input.addEventListener('change', () => {
                 this.updatePublicationSettings();
-                // Persist review/annotation state to backend via DataHelper
-                // TODO: Implement DataHelper.save to persist review/annotation state
-                // DataHelper.save('UpdateReviewAnnotationState', { reviewAnnotationState: this.reviewAnnotationState })
+                this.main.saveProject(true);
             });
         });
     }
@@ -1260,8 +1243,9 @@ class PublicationManager extends BaseManager {
 
         const title = prompt('Comic Title:', this.publicationMeta.title);
         if (title !== null) {
-            this.publicationMeta.title = title;
+            document.getElementById('cbg-pub-title').value = title;
             this.updatePublicationSettings();
+            this.main.saveProject(true);
         }
     }
 
@@ -1305,18 +1289,16 @@ class PublicationManager extends BaseManager {
      * <summary>Update publication settings from form</summary>
      */
     updatePublicationSettings() {
-        try {
-            this.publicationMeta.title = this.getFormValue('cbg-pub-title');
-            this.publicationMeta.author = this.getFormValue('cbg-pub-author');
-            this.publicationMeta.genre = this.getFormValue('cbg-pub-genre');
-            this.publicationMeta.ageRating = this.getFormValue('cbg-age-rating');
-
-            this.log('Publication settings updated');
-
-            this.main.saveProject(true);
-
-        } catch (error) {
-            this.handleError('Failed to update publication settings', error);
+        let fields = { title: 'title', author: 'author', genre: 'genre', 'age-rating': 'ageRating' };
+        for (let [id, field] of Object.entries(fields)) {
+            let input = document.getElementById(`cbg-pub-${id}`);
+            if (this.fieldChanged(input)) {
+                this.publicationMeta[field] = input.value;
+            }
+        }
+        let direction = document.getElementById('cbg-reading-direction');
+        if (this.fieldChanged(direction)) {
+            this.readingDirection = direction.value;
         }
     }
 
@@ -1405,8 +1387,10 @@ class PublicationManager extends BaseManager {
     async saveData() {
         try {
             this.log('Saving publication data...');
+            this.updatePublicationSettings();
 
             const publicationData = {
+                ...this.main.projectData.publication,
                 currentPreviewPage: this.currentPreviewPage,
                 currentReadingMode: this.currentReadingMode,
                 zoomLevel: this.zoomLevel,
@@ -1424,6 +1408,7 @@ class PublicationManager extends BaseManager {
 
         } catch (error) {
             this.handleError('Failed to save publication data', error);
+            return false;
         }
     }
 

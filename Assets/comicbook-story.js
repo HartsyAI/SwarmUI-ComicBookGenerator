@@ -767,7 +767,7 @@ class StoryManager extends BaseManager {
         const screenTime = this.storyData.characterScreenTime?.get?.(character.id) || 0;
 
         return `
-            <div class="character-arc-card mb-3" data-character-id="${character.id}">
+            <div class="character-arc-card mb-3" data-character-id="${escapeHtmlNoBr(character.id)}">
                 <div class="card">
                     <div class="card-header d-flex align-items-center justify-content-between">
                         <div class="d-flex align-items-center">
@@ -775,8 +775,8 @@ class StoryManager extends BaseManager {
                                 ${character.name ? character.name.charAt(0).toUpperCase() : '?'}
                             </div>
                             <div>
-                                <h6 class="mb-0">${character.name || 'Unnamed Character'}</h6>
-                                <small class="text-muted">${character.role || 'Unknown Role'}</small>
+                                <h6 class="mb-0">${escapeHtml(character.name || 'Unnamed Character')}</h6>
+                                <small class="text-muted">${escapeHtml(character.role || 'Unknown Role')}</small>
                             </div>
                         </div>
                         <div class="character-controls">
@@ -793,7 +793,7 @@ class StoryManager extends BaseManager {
                             <textarea class="form-control form-control-sm character-story-goals" 
                                       data-character-id="${character.id}"
                                       placeholder="What does this character want to achieve in this story?"
-                                      rows="2">${arcData.storyGoals || character.goals || ''}</textarea>
+                                      data-arc-field="storyGoals" rows="2">${escapeHtmlNoBr(arcData.storyGoals ?? character.goals ?? '')}</textarea>
                         </div>
 
                         <!-- Character Arc Progression -->
@@ -809,7 +809,8 @@ class StoryManager extends BaseManager {
                                         <input type="text" class="form-control form-control-sm arc-stage-input" 
                                                data-character-id="${character.id}" data-stage="${stage.toLowerCase()}"
                                                placeholder="How is the character at this point?"
-                                               value="${arcData[stage.toLowerCase() + 'State'] || ''}">
+                                               data-arc-field="${stage.toLowerCase()}State"
+                                               value="${escapeHtmlNoBr(arcData[stage.toLowerCase() + 'State'] || '')}">
                                     </div>
                                 `).join('')}
                             </div>
@@ -821,7 +822,7 @@ class StoryManager extends BaseManager {
                             <textarea class="form-control form-control-sm character-key-moments"
                                       data-character-id="${character.id}"
                                       placeholder="Important scenes/moments for this character"
-                                      rows="2">${arcData.keyMoments || ''}</textarea>
+                                      data-arc-field="keyMoments" rows="2">${escapeHtmlNoBr(arcData.keyMoments || '')}</textarea>
                         </div>
 
                         <!-- Character Conflicts -->
@@ -831,14 +832,16 @@ class StoryManager extends BaseManager {
                                 <input type="text" class="form-control form-control-sm character-internal-conflict"
                                        data-character-id="${character.id}"
                                        placeholder="Personal struggle"
-                                       value="${arcData.internalConflict || character.conflicts || ''}">
+                                       data-arc-field="internalConflict"
+                                       value="${escapeHtmlNoBr(arcData.internalConflict ?? character.conflicts ?? '')}">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small">External Conflict:</label>
                                 <input type="text" class="form-control form-control-sm character-external-conflict"
                                        data-character-id="${character.id}"
                                        placeholder="Outside obstacles"
-                                       value="${arcData.externalConflict || ''}">
+                                       data-arc-field="externalConflict"
+                                       value="${escapeHtmlNoBr(arcData.externalConflict || '')}">
                             </div>
                         </div>
 
@@ -1410,6 +1413,7 @@ LOIS: Clark! Where have you been?"
 
         } catch (error) {
             this.handleError('Failed to save story data', error);
+            return false;
         }
     }
 
@@ -1440,7 +1444,7 @@ LOIS: Clark! Where have you been?"
         };
         for (let [id, field] of Object.entries({ ...fields, ...world })) {
             let input = editor.querySelector(`#cbg-${id}`);
-            if (!input) {
+            if (!this.fieldChanged(input)) {
                 continue;
             }
             let target = world[id] ? this.storyData.setting : this.storyData;
@@ -1452,6 +1456,14 @@ LOIS: Clark! Where have you been?"
                 value = Number(value);
             }
             target[field] = value;
+        }
+        for (let input of editor.querySelectorAll('[data-arc-field]')) {
+            if (this.fieldChanged(input)) {
+                let id = input.closest('.character-arc-card').dataset.characterId;
+                let arc = this.storyData.characterArcs.get(id) ?? {};
+                arc[input.dataset.arcField] = input.value;
+                this.storyData.characterArcs.set(id, arc);
+            }
         }
         this.storyData.lastModified = Date.now();
         this.storyData.wordCount = this.countWords(this.storyData.script || '');

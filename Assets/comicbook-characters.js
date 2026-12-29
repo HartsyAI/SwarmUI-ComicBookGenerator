@@ -775,19 +775,19 @@ class CharacterManager extends BaseManager {
                     <h6>Character Stats (Optional RPG-style ratings 1-10)</h6>
                     <div class="row">
                         <div class="col-md-6">
-                            ${makeRangeInput(null, 'cbg-char-strength', 'character_strength', 'Strength',
+                            ${makeNumberInput(null, 'cbg-char-strength', 'character_strength', 'Strength',
                                     'Physical power', character.strength || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-dexterity', 'character_dexterity', 'Dexterity',
+                            ${makeNumberInput(null, 'cbg-char-dexterity', 'character_dexterity', 'Dexterity',
                                         'Agility and reflexes', character.dexterity || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-intelligence', 'character_intelligence', 'Intelligence',
+                            ${makeNumberInput(null, 'cbg-char-intelligence', 'character_intelligence', 'Intelligence',
                                             'Mental acuity', character.intelligence || 5, 1, 10, 1)}
                         </div>
                         <div class="col-md-6">
-                            ${makeRangeInput(null, 'cbg-char-charisma', 'character_charisma', 'Charisma',
+                            ${makeNumberInput(null, 'cbg-char-charisma', 'character_charisma', 'Charisma',
                                                 'Social influence', character.charisma || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-wisdom', 'character_wisdom', 'Wisdom',
+                            ${makeNumberInput(null, 'cbg-char-wisdom', 'character_wisdom', 'Wisdom',
                                                     'Experience and insight', character.wisdom || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-willpower', 'character_willpower', 'Willpower',
+                            ${makeNumberInput(null, 'cbg-char-willpower', 'character_willpower', 'Willpower',
                                                         'Mental fortitude', character.willpower || 5, 1, 10, 1)}
                         </div>
                     </div>
@@ -1518,27 +1518,35 @@ class CharacterManager extends BaseManager {
      */
     handleImageUpload(event, type, position = null) {
         const file = event.target.files[0];
-        if (!file) return;
+        let character = this.selectedCharacter;
+        if (!file || !character) {
+            return;
+        }
 
         this.log(`Uploading ${type} image${position ? ` (${position})` : ''}:`, file.name);
 
         const reader = new FileReader();
         reader.onload = (e) => {
+            if (!this.characters.has(character.id)) {
+                return;
+            }
             const imageData = e.target.result;
 
             if (type === 'profile') {
-                this.selectedCharacter.profileImage = imageData;
-                this.updateProfileImagePreview(imageData);
-            } else if (type === 'tpose' && position) {
-                if (!this.selectedCharacter.tposeImages) {
-                    this.selectedCharacter.tposeImages = {};
+                character.profileImage = imageData;
+                if (this.selectedCharacter == character) {
+                    this.updateProfileImagePreview(imageData);
                 }
-                this.selectedCharacter.tposeImages[position] = imageData;
-                this.updateTPoseImagePreview(position, imageData);
+            } else if (type === 'tpose' && position) {
+                if (!character.tposeImages) {
+                    character.tposeImages = {};
+                }
+                character.tposeImages[position] = imageData;
+                if (this.selectedCharacter == character) {
+                    this.updateTPoseImagePreview(position, imageData);
+                }
             }
 
-            // Update character data
-            this.characters.set(this.selectedCharacter.id, this.selectedCharacter);
             this.renderCharacterLibrary();
         };
 
@@ -1744,17 +1752,22 @@ class CharacterManager extends BaseManager {
             };
 
             // Update all fields
+            let changed = false;
             for (const [elementId, fieldName] of Object.entries(formFields)) {
                 // Fields in inactive tabs have no input. Keep their saved values.
-                if (!document.getElementById(elementId)) {
+                if (!this.fieldChanged(document.getElementById(elementId))) {
                     continue;
                 }
                 const value = this.getFormValue(elementId);
                 if (value !== null && value !== undefined) {
                     this.selectedCharacter[fieldName] = value;
+                    changed = true;
                 }
             }
 
+            if (!changed) {
+                return;
+            }
             this.selectedCharacter.lastModified = Date.now();
 
             // Update in characters map
@@ -1765,6 +1778,7 @@ class CharacterManager extends BaseManager {
 
         } catch (error) {
             this.handleError('Failed to update character from form', error);
+            return false;
         }
     }
 
@@ -1775,7 +1789,7 @@ class CharacterManager extends BaseManager {
         const character = this.characters.get(characterId);
         if (!character) return;
 
-        const duplicate = { ...character };
+        let duplicate = structuredClone(character);
         duplicate.id = `char_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
         duplicate.name = `${character.name || 'Character'} (Copy)`;
         duplicate.createdDate = Date.now();
@@ -2203,8 +2217,8 @@ async testCharacterGeneration() {
         try {
             this.log('Saving all character data...');
 
-            if (this.selectedCharacter) {
-                this.updateCharacterFromForm();
+            if (this.selectedCharacter && this.updateCharacterFromForm() === false) {
+                return false;
             }
 
             const charactersData = Array.from(this.characters.values());
@@ -2216,6 +2230,7 @@ async testCharacterGeneration() {
 
         } catch (error) {
             this.handleError('Failed to save character data', error);
+            return false;
         }
     }
 

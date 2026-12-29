@@ -14,6 +14,7 @@ class BaseManager {
         this.debug = true;
         this.isInitialized = false;
         this.debounceTimers = {};
+        this.fieldValues = new WeakMap();
     }
 
     /**
@@ -111,6 +112,21 @@ class BaseManager {
         const element = document.getElementById(elementId);
         if (!element) return '';
         return typeof getInputVal === 'function' ? (getInputVal(element) || '') : (element.value || '');
+    }
+
+    /** Only copy fields edited since rendering. Display defaults must not trigger autosaves. */
+    fieldChanged(input) {
+        if (!input) {
+            return false;
+        }
+        let initial = input.tagName == 'SELECT'
+            ? Array.from(input.options).find(option => option.defaultSelected)?.value ?? input.options[0]?.value
+            : input.defaultValue;
+        if (input.value != (this.fieldValues.get(input) ?? initial)) {
+            this.fieldValues.set(input, input.value);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -365,8 +381,15 @@ class DataHelper {
      */
     static async load(endpoint, params = {}) {
         return new Promise((resolve, reject) => {
-            genericRequest(endpoint, params, response => resolve(response?.data ?? response), 0,
-                message => reject(new Error(message)));
+            genericRequest(endpoint, params, response => {
+                let project = response?.data;
+                if (!response?.success || !project?.projectInfo?.id || !Array.isArray(project.characters)
+                    || !project.story || !project.layout || !project.publication) {
+                    reject(new Error(translate('The server did not return a comic project.')));
+                    return;
+                }
+                resolve(project);
+            }, 0, message => reject(new Error(message)));
         });
     }
 
@@ -397,6 +420,7 @@ class ComicBookGenerator {
         this.currentMode = null;
         this.projectData = null;
         this.saveQueue = Promise.resolve();
+        this.retryRequired = false;
         this.isInitialized = false;
         this.managers = {};
         this.eventManager = new EventManager();
@@ -489,6 +513,12 @@ class ComicBookGenerator {
     setupGlobalHandlers() {
         // Save button
         this.eventManager.on('cbg-save-project', 'click', () => this.saveProject());
+        this.eventManager.on('comicbook-generator', 'keydown', e => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() == 's') {
+                e.preventDefault();
+                this.saveProject();
+            }
+        });
 
         // Auto-save on visibility change
         document.addEventListener('visibilitychange', () => {
@@ -501,7 +531,9 @@ class ComicBookGenerator {
 
         // Save current mode data
         if (this.currentMode && this.managers[this.currentMode.replace('_mode', '')]) {
-            await this.managers[this.currentMode.replace('_mode', '')].saveData();
+            if (await this.managers[this.currentMode.replace('_mode', '')].saveData() === false) {
+                return;
+            }
         }
 
         // Hide all modes
@@ -565,7 +597,9 @@ class ComicBookGenerator {
     /** Collect the fields managed by each editor, ignoring timestamps for change detection. */
     async collectProject() {
         for (let manager of Object.values(this.managers)) {
-            await manager.saveData();
+            if (await manager.saveData() === false) {
+                throw new Error(translate('Could not collect the comic editor fields.'));
+            }
         }
         let { layout, ...project } = this.projectData;
         return {
@@ -576,7 +610,7 @@ class ComicBookGenerator {
 
     /** Serialize saves so a delayed response cannot overwrite a more recent edit. */
     saveProject(isAutoSave = false, layoutOnly = false) {
-        if (!this.isInitialized) {
+        if (!this.isInitialized || (layoutOnly && !permissions.hasPermission('comicbook_layout'))) {
             return Promise.resolve(false);
         }
         this.saveQueue = this.saveQueue.then(() => this.writeProject(isAutoSave, layoutOnly));
@@ -585,13 +619,22 @@ class ComicBookGenerator {
 
     /** Confirm each write before showing success or moving to the next revision. */
     async writeProject(isAutoSave, layoutOnly) {
+        // A stale revision or disabled storage needs user action, not repeated background writes.
+        if (isAutoSave && this.retryRequired) {
+            return false;
+        }
         let statusEl = document.getElementById('cbg-save-status');
         try {
             let revision = this.projectData.projectInfo.revision;
             let result;
             if (layoutOnly && revision) {
-                await this.managers.layout.saveData();
+                if (await this.managers.layout.saveData() === false) {
+                    throw new Error(translate('Could not collect the page layout.'));
+                }
                 let layout = JSON.stringify(this.projectData.layout);
+                if (isAutoSave && layout == this.savedSnapshot.layout) {
+                    return true;
+                }
                 result = await DataHelper.save('UpdateLayout', { ...this.projectData.layout, revision });
                 this.savedSnapshot.layout = layout;
             }
@@ -607,14 +650,16 @@ class ComicBookGenerator {
                 this.savedSnapshot = snapshot;
             }
             this.projectData.projectInfo.revision = result.revision;
+            this.retryRequired = false;
             if (statusEl) {
                 statusEl.textContent = layoutOnly ? translate('Layout saved') : translate(isAutoSave ? 'Auto-saved' : 'Saved');
             }
             return true;
         }
         catch (error) {
+            this.retryRequired = true;
             if (statusEl) {
-                statusEl.textContent = translate('Save failed');
+                statusEl.textContent = translate('Save failed. Use Save Project to retry.');
             }
             this.handleError(translate('Save failed'), error);
             return false;
