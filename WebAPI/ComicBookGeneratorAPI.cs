@@ -1,5 +1,8 @@
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
+using SwarmUI.Core;
+using SwarmUI.Utils;
 using SwarmUI.WebAPI;
 
 namespace Hartsy.Extensions.ComicBookGenerator.WebAPI;
@@ -14,25 +17,31 @@ public static class ComicBookGeneratorAPI
         public static readonly PermInfo PermLayout = Permissions.Register(new("comicbook_layout", "Comic Layout Access", "Allows updating comic layout state.", PermissionDefault.USER, ComicBookPermGroup));
     }
 
-    /// <summary>
-    /// TODO: Register API routes used by the Comic Book Generator front-end
-    /// </summary>
+    /// <summary>Register the routes used by the editor, including background autosaves.</summary>
     public static void Register()
     {
-        // Register minimal stub routes so the extension can load without 404s.
-        SwarmUI.Utils.Logs.Info("[ComicBookGeneratorAPI] Registering API routes: GetLastProject, SaveComicProject, UpdateLayout");
         API.RegisterAPICall(GetLastProject, false, ComicBookPermissions.PermComicProject);
         API.RegisterAPICall(SaveComicProject, false, ComicBookPermissions.PermComicProject);
         API.RegisterAPICall(UpdateLayout, false, ComicBookPermissions.PermLayout);
-        SwarmUI.Utils.Logs.Info("[ComicBookGeneratorAPI] API route registration completed");
     }
 
-    /// <summary>Stub: Load the most recent comic project for the current user.</summary>
-    [API.APIDescription("Returns the most recent comic project for the user (stub).", "{ success: bool, data: object }")]
-    public static Task<JObject> GetLastProject()
+    /// <summary>Only a first visit gets a blank project. Never replace unreadable data with a new project.</summary>
+    private static JObject Load(User user)
     {
-        // Stubbed empty project shell for UI to bind against
-        var project = new JObject
+        string saved = user.GetGenericData("comicbookgenerator", "project");
+        if (saved is not null)
+        {
+            try
+            {
+                JObject project = JObject.Parse(saved);
+                return ValidProject(project) ? project : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+        return new JObject
         {
             ["projectInfo"] = new JObject
             {
@@ -51,39 +60,106 @@ public static class ComicBookGeneratorAPI
             ["assets"] = new JObject(),
             ["publication"] = new JObject()
         };
-
-        return Task.FromResult(new JObject
-        {
-            ["success"] = true,
-            ["data"] = project
-        });
     }
 
-    /// <summary>Stub: Save the comic project payload.</summary>
-    [API.APIDescription("Saves the comic project payload (stub - no persistence).", "{ success: bool }")]
-    public static Task<JObject> SaveComicProject(
-        [API.APIParameter("Project data object as sent from frontend")] JObject projectData,
-        [API.APIParameter("Whether this was an auto-save operation (optional). ")] bool isAutoSave = false)
+    /// <summary>Validate the sections the editor expects before replacing a saved project.</summary>
+    private static bool ValidProject(JObject project)
     {
-        // Stub: accept and claim success without persistence for now
-        var res = new JObject
-        {
-            ["success"] = true,
-            ["auto"] = isAutoSave
-        };
-        return Task.FromResult(res);
+        return project["projectInfo"] is JObject info && info["id"]?.Type == JTokenType.String
+            && project["characters"] is JArray characters && characters.All(c => c is JObject && c["id"]?.Type == JTokenType.String)
+            && project["story"] is JObject && project["publication"] is JObject
+            && project["layout"] is JObject layout && (!layout.HasValues || ValidLayout(layout));
     }
 
-    /// <summary>Stub: Update layout state (e.g., pages/panels) for the project.</summary>
-    [API.APIDescription("Updates layout state for the comic (stub - no persistence).", "{ success: bool }")]
-    public static Task<JObject> UpdateLayout(
-        [API.APIParameter("Layout payload as sent from frontend")] JObject layout)
+    /// <summary>Require a selectable page index for the supplied pages.</summary>
+    private static bool ValidLayout(JObject layout)
     {
-        // Stub: accept and claim success without persistence for now
-        var res = new JObject
+        return layout["pages"] is JArray pages && pages.All(p => p is JObject && p["panels"] is JArray)
+            && layout["currentPage"]?.Type == JTokenType.Integer && int.TryParse(layout["currentPage"].ToString(), out int index)
+            && index >= 0 && index < Math.Max(1, pages.Count);
+    }
+
+    /// <summary>Return the current user's last saved project.</summary>
+    [API.APIDescription("Loads the user's comic project, or a blank editor on first use.", "{ success: true, data: object }")]
+    public static Task<JObject> GetLastProject(Session session)
+    {
+        JObject project = Load(session.User);
+        return Task.FromResult(project is null ? UnreadableProject() : new JObject { ["success"] = true, ["data"] = project });
+    }
+
+    /// <summary>Report a damaged record without enabling autosave.</summary>
+    private static JObject UnreadableProject()
+    {
+        return Utilities.ErrorObj("The saved comic project could not be read. Its contents were left unchanged.", "comic_load_failed");
+    }
+
+    /// <summary>Save the named projectData field, never the request envelope.</summary>
+    [API.APIDescription("Saves the user's comic project. Changing the layout requires comicbook_layout.", "{ success: true, auto: bool, revision: string }")]
+    public static Task<JObject> SaveComicProject(Session session,
+        [API.APIParameter("Request containing projectData from GetLastProject, including the latest projectInfo.revision.")] JObject raw,
+        [API.APIParameter("Whether this is an automatic save.")] bool isAutoSave = false)
+    {
+        if (raw["projectData"] is not JObject project || !ValidProject(project))
         {
-            ["success"] = true
-        };
-        return Task.FromResult(res);
+            return Task.FromResult(Utilities.ErrorObj("Invalid comic project.", "invalid_project"));
+        }
+        return Task.FromResult(Save(session.User, project, null, project["projectInfo"]["revision"], isAutoSave));
+    }
+
+    /// <summary>Update only the layout on the user's existing project.</summary>
+    [API.APIDescription("Updates pages and the current page. Requires comicbook_project as well as comicbook_layout.", "{ success: true, revision: string }")]
+    public static Task<JObject> UpdateLayout(Session session,
+        [API.APIParameter("Request containing pages, currentPage and the latest project revision.")] JObject raw)
+    {
+        if (!session.User.HasPermission(ComicBookPermissions.PermComicProject))
+        {
+            return Task.FromResult(Utilities.ErrorObj("Comic project access is required.", "bad_permissions"));
+        }
+        if (!ValidLayout(raw))
+        {
+            return Task.FromResult(Utilities.ErrorObj("Invalid comic layout.", "invalid_layout"));
+        }
+        JObject layout = new() { ["pages"] = raw["pages"], ["currentPage"] = raw["currentPage"] };
+        return Task.FromResult(Save(session.User, null, layout, raw["revision"], true));
+    }
+
+    /// <summary>Check for another editor's changes and verify SwarmUI persisted the new version before acknowledging it.</summary>
+    private static JObject Save(User user, JObject project, JObject layout, JToken revision, bool auto)
+    {
+        if (Program.NoPersist || !user.MayCreateSessions)
+        {
+            return Utilities.ErrorObj("Project storage is disabled for this account or server.", "storage_disabled");
+        }
+        lock (user.UserLock)
+        {
+            JObject previous = Load(user);
+            if (previous is null)
+            {
+                return UnreadableProject();
+            }
+            if (!JToken.DeepEquals(revision, previous["projectInfo"]["revision"]))
+            {
+                return Utilities.ErrorObj("The comic was saved in another tab. Copy your edits before reloading.", "comic_conflict");
+            }
+            if (layout is not null)
+            {
+                project = previous;
+                project["layout"] = layout;
+            }
+            else if (!user.HasPermission(ComicBookPermissions.PermLayout) && !JToken.DeepEquals(previous["layout"], project["layout"]))
+            {
+                return Utilities.ErrorObj("Comic layout access is required to change the layout.", "bad_permissions");
+            }
+            string next = Guid.NewGuid().ToString("N");
+            project["projectInfo"]["revision"] = next;
+            project["projectInfo"]["lastModified"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string text = project.ToString(Formatting.None);
+            user.SaveGenericData("comicbookgenerator", "project", text);
+            if (user.GetGenericData("comicbookgenerator", "project") != text)
+            {
+                return Utilities.ErrorObj("SwarmUI could not save the comic project to this account.", "storage_failed");
+            }
+            return new JObject { ["success"] = true, ["auto"] = auto, ["revision"] = next };
+        }
     }
 }
