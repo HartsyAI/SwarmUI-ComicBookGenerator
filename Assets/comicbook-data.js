@@ -2,8 +2,6 @@
  * Comic Book Generator - Data Management Module (Refactored)
  */
 
-// TODO: This needs to be refactored or replaced in favor of C# backend services.
-
 class DataManager extends BaseManager {
     constructor(main) {
         super(main, 'Data');
@@ -43,52 +41,16 @@ class DataManager extends BaseManager {
         };
     }
 
+    /** Return the server's revision to the controller's save queue. */
     async saveProject(projectData, isAutoSave = false) {
-        try {
-            // TODO (C# backend): Implement 'SaveComicProject' endpoint and wire DataHelper.save to call genericRequest.
-            // Example direct usage if bypassing DataHelper:
-            // const response = await genericRequest('SaveComicProject', {
-            //     projectData,
-            //     isAutoSave,
-            //     projectId: projectData.projectInfo.id
-            // });
-
-            await DataHelper.save('SaveComicProject', {
-                projectData,
-                isAutoSave,
-                projectId: projectData.projectInfo.id
-            });
-
-            this.lastSaveTime = Date.now();
-            this.log(`Project saved ${isAutoSave ? '(auto)' : ''}`);
-
-            return { success: true };
-
-        } catch (error) {
-            this.handleError('Save failed', error);
-            throw error;
-        }
+        let result = await DataHelper.save('SaveComicProject', { projectData, isAutoSave });
+        this.lastSaveTime = Date.now();
+        return result;
     }
 
-    async loadProject(projectId = null) {
-        try {
-            // TODO (C# backend): Implement 'LoadComicProject' endpoint and wire DataHelper.load to call genericRequest.
-            // Example direct usage if bypassing DataHelper:
-            // const data = await genericRequest('LoadComicProject', { projectId });
-
-            const data = await DataHelper.load('LoadComicProject', { projectId });
-
-            if (data) {
-                this.log('Project loaded');
-                return this.validateProject(data);
-            }
-
-            return null;
-
-        } catch (error) {
-            this.handleError('Load failed', error);
-            return null;
-        }
+    /** Load the account's project before any editor timers are started. */
+    static loadProject() {
+        return DataHelper.load('GetLastProject');
     }
 
     validateProject(projectData) {

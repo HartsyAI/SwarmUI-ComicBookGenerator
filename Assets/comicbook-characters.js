@@ -217,16 +217,16 @@ class CharacterManager extends BaseManager {
         const age = character.age ? ` (${character.age})` : '';
 
         return `
-            <div class="cbg-char-card ${isSelected ? 'selected' : ''}" data-character-id="${character.id}">
+            <div class="cbg-char-card ${isSelected ? 'selected' : ''}" data-character-id="${escapeHtml(character.id)}">
                 <div class="character-profile-preview" style="position: relative;">
                     ${profileImage ?
-                `<img src="${profileImage}" alt="${escapeHtml(character.name)}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 0.4rem;">` :
+                `<img src="${escapeHtml(profileImage)}" alt="${escapeHtml(character.name)}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 0.4rem;">` :
                 `<div class="placeholder-avatar" style="display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text-color-soft); font-size: 2rem; background: ${roleColor}20;">
-                            ${this.getCharacterInitials(character.name)}
+                            ${escapeHtml(this.getCharacterInitials(character.name))}
                         </div>`
             }
                     <div class="character-role-badge" style="position: absolute; top: 4px; right: 4px; background: ${roleColor}; color: white; padding: 2px 6px; border-radius: 3px; font-size: 0.7rem; font-weight: 500;">
-                        ${character.role || 'Unknown'}
+                        ${escapeHtml(character.role || 'Unknown')}
                     </div>
                 </div>
                 <div class="character-info">
@@ -775,19 +775,19 @@ class CharacterManager extends BaseManager {
                     <h6>Character Stats (Optional RPG-style ratings 1-10)</h6>
                     <div class="row">
                         <div class="col-md-6">
-                            ${makeRangeInput(null, 'cbg-char-strength', 'character_strength', 'Strength',
+                            ${makeNumberInput(null, 'cbg-char-strength', 'character_strength', 'Strength',
                                     'Physical power', character.strength || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-dexterity', 'character_dexterity', 'Dexterity',
+                            ${makeNumberInput(null, 'cbg-char-dexterity', 'character_dexterity', 'Dexterity',
                                         'Agility and reflexes', character.dexterity || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-intelligence', 'character_intelligence', 'Intelligence',
+                            ${makeNumberInput(null, 'cbg-char-intelligence', 'character_intelligence', 'Intelligence',
                                             'Mental acuity', character.intelligence || 5, 1, 10, 1)}
                         </div>
                         <div class="col-md-6">
-                            ${makeRangeInput(null, 'cbg-char-charisma', 'character_charisma', 'Charisma',
+                            ${makeNumberInput(null, 'cbg-char-charisma', 'character_charisma', 'Charisma',
                                                 'Social influence', character.charisma || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-wisdom', 'character_wisdom', 'Wisdom',
+                            ${makeNumberInput(null, 'cbg-char-wisdom', 'character_wisdom', 'Wisdom',
                                                     'Experience and insight', character.wisdom || 5, 1, 10, 1)}
-                            ${makeRangeInput(null, 'cbg-char-willpower', 'character_willpower', 'Willpower',
+                            ${makeNumberInput(null, 'cbg-char-willpower', 'character_willpower', 'Willpower',
                                                         'Mental fortitude', character.willpower || 5, 1, 10, 1)}
                         </div>
                     </div>
@@ -1339,7 +1339,8 @@ class CharacterManager extends BaseManager {
      * <summary>Setup tab handlers</summary>
      */
     setupTabHandlers() {
-        const tabNav = document.querySelector('.tab-nav');
+        let editor = document.getElementById('cbg-character-editor-content');
+        const tabNav = editor.querySelector('.tab-nav');
         if (!tabNav) return;
 
         tabNav.addEventListener('click', async (e) => {
@@ -1355,13 +1356,13 @@ class CharacterManager extends BaseManager {
             }
 
             // Update active tab
-            document.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
+            tabNav.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
             tabBtn.classList.add('active');
 
             this.activeTab = newTab;
 
             // Render new tab content
-            const tabContent = document.querySelector('.tab-content');
+            const tabContent = editor.querySelector('.tab-content');
             if (tabContent) {
                 tabContent.innerHTML = await this.renderTabContent(newTab);
 
@@ -1493,7 +1494,7 @@ class CharacterManager extends BaseManager {
      * <summary>Setup form field event handlers</summary>
      */
     setupFormFieldHandlers() {
-        const tabContent = document.querySelector('.tab-content');
+        const tabContent = document.querySelector('#cbg-character-editor-content .tab-content');
         if (!tabContent) return;
 
         // Auto-save on form changes
@@ -1517,27 +1518,35 @@ class CharacterManager extends BaseManager {
      */
     handleImageUpload(event, type, position = null) {
         const file = event.target.files[0];
-        if (!file) return;
+        let character = this.selectedCharacter;
+        if (!file || !character) {
+            return;
+        }
 
         this.log(`Uploading ${type} image${position ? ` (${position})` : ''}:`, file.name);
 
         const reader = new FileReader();
         reader.onload = (e) => {
+            if (!this.characters.has(character.id)) {
+                return;
+            }
             const imageData = e.target.result;
 
             if (type === 'profile') {
-                this.selectedCharacter.profileImage = imageData;
-                this.updateProfileImagePreview(imageData);
-            } else if (type === 'tpose' && position) {
-                if (!this.selectedCharacter.tposeImages) {
-                    this.selectedCharacter.tposeImages = {};
+                character.profileImage = imageData;
+                if (this.selectedCharacter == character) {
+                    this.updateProfileImagePreview(imageData);
                 }
-                this.selectedCharacter.tposeImages[position] = imageData;
-                this.updateTPoseImagePreview(position, imageData);
+            } else if (type === 'tpose' && position) {
+                if (!character.tposeImages) {
+                    character.tposeImages = {};
+                }
+                character.tposeImages[position] = imageData;
+                if (this.selectedCharacter == character) {
+                    this.updateTPoseImagePreview(position, imageData);
+                }
             }
 
-            // Update character data
-            this.characters.set(this.selectedCharacter.id, this.selectedCharacter);
             this.renderCharacterLibrary();
         };
 
@@ -1642,6 +1651,9 @@ class CharacterManager extends BaseManager {
             return;
         }
 
+        if (this.selectedCharacter && this.characters.has(this.selectedCharacter.id)) {
+            this.updateCharacterFromForm();
+        }
         this.selectedCharacter = character;
         this.activeTab = 'basic'; // Reset to basic tab
 
@@ -1740,13 +1752,22 @@ class CharacterManager extends BaseManager {
             };
 
             // Update all fields
+            let changed = false;
             for (const [elementId, fieldName] of Object.entries(formFields)) {
+                // Fields in inactive tabs have no input. Keep their saved values.
+                if (!this.fieldChanged(document.getElementById(elementId))) {
+                    continue;
+                }
                 const value = this.getFormValue(elementId);
                 if (value !== null && value !== undefined) {
                     this.selectedCharacter[fieldName] = value;
+                    changed = true;
                 }
             }
 
+            if (!changed) {
+                return;
+            }
             this.selectedCharacter.lastModified = Date.now();
 
             // Update in characters map
@@ -1757,6 +1778,7 @@ class CharacterManager extends BaseManager {
 
         } catch (error) {
             this.handleError('Failed to update character from form', error);
+            return false;
         }
     }
 
@@ -1767,7 +1789,7 @@ class CharacterManager extends BaseManager {
         const character = this.characters.get(characterId);
         if (!character) return;
 
-        const duplicate = { ...character };
+        let duplicate = structuredClone(character);
         duplicate.id = `char_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
         duplicate.name = `${character.name || 'Character'} (Copy)`;
         duplicate.createdDate = Date.now();
@@ -2162,15 +2184,9 @@ async testCharacterGeneration() {
         try {
             this.log('Saving current character...');
 
-            // Update from form first
-            this.updateCharacterFromForm();
-
-            // TODO: Save character to C# backend
-            // await genericRequest('SaveCharacter', { 
-            //     character: this.selectedCharacter 
-            // }, data => {
-            //     this.log('Character saved to backend:', data);
-            // });
+            if (!await this.main.saveProject()) {
+                return;
+            }
 
             // Update UI
             const saveBtn = document.getElementById('cbg-save-character');
@@ -2201,8 +2217,8 @@ async testCharacterGeneration() {
         try {
             this.log('Saving all character data...');
 
-            if (this.selectedCharacter) {
-                this.updateCharacterFromForm();
+            if (this.selectedCharacter && this.updateCharacterFromForm() === false) {
+                return false;
             }
 
             const charactersData = Array.from(this.characters.values());
@@ -2214,6 +2230,7 @@ async testCharacterGeneration() {
 
         } catch (error) {
             this.handleError('Failed to save character data', error);
+            return false;
         }
     }
 

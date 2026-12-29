@@ -228,6 +228,7 @@ class StoryManager extends BaseManager {
         this.log('Setting up story event handlers...');
 
         // Save buttons
+        this.main.eventManager.on('cbg-story-save', 'click', () => this.main.saveProject());
         this.main.eventManager.on('cbg-script-save', 'click', () => this.saveScript());
         this.main.eventManager.on('cbg-story-draft-llm', 'click', () => this.draftStoryWithAI());
     }
@@ -766,7 +767,7 @@ class StoryManager extends BaseManager {
         const screenTime = this.storyData.characterScreenTime?.get?.(character.id) || 0;
 
         return `
-            <div class="character-arc-card mb-3" data-character-id="${character.id}">
+            <div class="character-arc-card mb-3" data-character-id="${escapeHtmlNoBr(character.id)}">
                 <div class="card">
                     <div class="card-header d-flex align-items-center justify-content-between">
                         <div class="d-flex align-items-center">
@@ -774,8 +775,8 @@ class StoryManager extends BaseManager {
                                 ${character.name ? character.name.charAt(0).toUpperCase() : '?'}
                             </div>
                             <div>
-                                <h6 class="mb-0">${character.name || 'Unnamed Character'}</h6>
-                                <small class="text-muted">${character.role || 'Unknown Role'}</small>
+                                <h6 class="mb-0">${escapeHtml(character.name || 'Unnamed Character')}</h6>
+                                <small class="text-muted">${escapeHtml(character.role || 'Unknown Role')}</small>
                             </div>
                         </div>
                         <div class="character-controls">
@@ -792,7 +793,7 @@ class StoryManager extends BaseManager {
                             <textarea class="form-control form-control-sm character-story-goals" 
                                       data-character-id="${character.id}"
                                       placeholder="What does this character want to achieve in this story?"
-                                      rows="2">${arcData.storyGoals || character.goals || ''}</textarea>
+                                      data-arc-field="storyGoals" rows="2">${escapeHtmlNoBr(arcData.storyGoals ?? character.goals ?? '')}</textarea>
                         </div>
 
                         <!-- Character Arc Progression -->
@@ -808,7 +809,8 @@ class StoryManager extends BaseManager {
                                         <input type="text" class="form-control form-control-sm arc-stage-input" 
                                                data-character-id="${character.id}" data-stage="${stage.toLowerCase()}"
                                                placeholder="How is the character at this point?"
-                                               value="${arcData[stage.toLowerCase() + 'State'] || ''}">
+                                               data-arc-field="${stage.toLowerCase()}State"
+                                               value="${escapeHtmlNoBr(arcData[stage.toLowerCase() + 'State'] || '')}">
                                     </div>
                                 `).join('')}
                             </div>
@@ -820,7 +822,7 @@ class StoryManager extends BaseManager {
                             <textarea class="form-control form-control-sm character-key-moments"
                                       data-character-id="${character.id}"
                                       placeholder="Important scenes/moments for this character"
-                                      rows="2">${arcData.keyMoments || ''}</textarea>
+                                      data-arc-field="keyMoments" rows="2">${escapeHtmlNoBr(arcData.keyMoments || '')}</textarea>
                         </div>
 
                         <!-- Character Conflicts -->
@@ -830,14 +832,16 @@ class StoryManager extends BaseManager {
                                 <input type="text" class="form-control form-control-sm character-internal-conflict"
                                        data-character-id="${character.id}"
                                        placeholder="Personal struggle"
-                                       value="${arcData.internalConflict || character.conflicts || ''}">
+                                       data-arc-field="internalConflict"
+                                       value="${escapeHtmlNoBr(arcData.internalConflict ?? character.conflicts ?? '')}">
                             </div>
                             <div class="col-6">
                                 <label class="form-label small">External Conflict:</label>
                                 <input type="text" class="form-control form-control-sm character-external-conflict"
                                        data-character-id="${character.id}"
                                        placeholder="Outside obstacles"
-                                       value="${arcData.externalConflict || ''}">
+                                       data-arc-field="externalConflict"
+                                       value="${escapeHtmlNoBr(arcData.externalConflict || '')}">
                             </div>
                         </div>
 
@@ -1290,7 +1294,8 @@ LOIS: Clark! Where have you been?"
      * <summary>Setup tab handlers</summary>
      */
     setupTabHandlers() {
-        const tabNav = document.querySelector('.tab-nav');
+        let editor = document.getElementById('cbg-story-settings-content');
+        const tabNav = editor.querySelector('.tab-nav');
         if (!tabNav) return;
 
         tabNav.addEventListener('click', async (e) => {
@@ -1304,13 +1309,13 @@ LOIS: Clark! Where have you been?"
             this.saveCurrentTabData();
 
             // Update active tab
-            document.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
+            tabNav.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
             tabBtn.classList.add('active');
 
             this.activeTab = newTab;
 
             // Render new tab content
-            const tabContent = document.querySelector('.tab-content');
+            const tabContent = editor.querySelector('.tab-content');
             if (tabContent) {
                 tabContent.innerHTML = await this.renderTabContent(newTab);
 
@@ -1319,9 +1324,7 @@ LOIS: Clark! Where have you been?"
                     enableSlidersIn(tabContent);
                 }
 
-                // Setup form handlers
-                this.setupFormFieldHandlers();
-                this.setupTabSpecificHandlers(newTab);
+                this.setupTabSpecificHandlers?.(newTab);
             }
         });
     }
@@ -1353,29 +1356,6 @@ LOIS: Clark! Where have you been?"
     }
 
     /**
-     * <summary>Setup form field handlers</summary>
-     */
-    setupFormFieldHandlers() {
-        const tabContent = document.querySelector('.tab-content');
-        if (!tabContent) return;
-
-        // Auto-save on form changes
-        const inputs = tabContent.querySelectorAll('input, textarea, select');
-        inputs.forEach(input => {
-            input.addEventListener('change', () => {
-                this.updateStoryFromForm();
-            });
-
-            // Real-time updates for text fields
-            if (input.type === 'text' || input.tagName === 'TEXTAREA') {
-                input.addEventListener('input', () => {
-                    this.debounce('story_form_update', () => this.updateStoryFromForm(), 500);
-                });
-            }
-        });
-    }
-
-    /**
      * <summary>Save script</summary>
      */
     async saveScript() {
@@ -1387,7 +1367,9 @@ LOIS: Clark! Where have you been?"
                 this.storyData.script = scriptEditor.value;
             }
 
-            await this.saveData();
+            if (!await this.main.saveProject()) {
+                return;
+            }
 
             // Update UI feedback
             const saveBtn = document.getElementById('cbg-script-save');
@@ -1419,12 +1401,19 @@ LOIS: Clark! Where have you been?"
             this.saveCurrentTabData();
 
             // Update project data
-            this.main.updateProjectData({ story: this.storyData });
+            this.main.updateProjectData({
+                story: {
+                    ...this.storyData,
+                    characterArcs: Array.from(this.storyData.characterArcs),
+                    characterScreenTime: Array.from(this.storyData.characterScreenTime)
+                }
+            });
 
             this.log('Story data saved successfully');
 
         } catch (error) {
             this.handleError('Failed to save story data', error);
+            return false;
         }
     }
 
@@ -1437,22 +1426,48 @@ LOIS: Clark! Where have you been?"
         return false;
     }
 
-    /**
-     * <summary>Stub: persist data from the currently active tab into storyData</summary>
-     * Prevents save/render handlers from failing until full binding is implemented.
-     */
+    /** Capture the rendered story fields before saving or replacing the current tab. */
     saveCurrentTabData() {
-        try {
-            // Minimal safe update: bump lastModified and recompute light stats.
-            if (this.storyData) {
-                this.storyData.lastModified = Date.now();
-                this.storyData.wordCount = this.countWords(this.storyData.script || '');
-                this.storyData.pageCount = this.storyData.estimatedPages || Math.ceil((this.storyData.wordCount || 0) / 250);
-            }
-        } catch (e) {
-            // Non-fatal: keep as no-op
-            console.warn('[CBG:Story] saveCurrentTabData stub warning:', e);
+        let editor = document.getElementById('cbg-story-settings-content');
+        if (!editor || !this.storyData) {
+            return;
         }
+        let fields = {
+            'story-title': 'title', 'story-subtitle': 'subtitle', 'story-genre': 'genre', 'story-subgenres': 'subGenres',
+            'target-audience': 'targetAudience', 'age-rating': 'ageRating', 'estimated-pages': 'estimatedPages',
+            'publication-format': 'publicationFormat', 'story-logline': 'logline', 'story-synopsis': 'synopsis',
+            'story-themes': 'themes', 'story-tone': 'tone', 'external-conflict': 'externalConflict', 'internal-conflict': 'internalConflict'
+        };
+        let world = {
+            'timeframe': 'timeframe', 'primary-location': 'primaryLocation', 'world-rules': 'worldRules',
+            'social-system': 'socialSystem', 'culture': 'culture', 'technology-level': 'technology', 'world-history': 'history'
+        };
+        for (let [id, field] of Object.entries({ ...fields, ...world })) {
+            let input = editor.querySelector(`#cbg-${id}`);
+            if (!this.fieldChanged(input)) {
+                continue;
+            }
+            let target = world[id] ? this.storyData.setting : this.storyData;
+            let value = input.value;
+            if (field == 'themes' || field == 'subGenres') {
+                value = value.split(',').map(item => item.trim()).filter(Boolean);
+            }
+            else if (field == 'estimatedPages') {
+                value = Number(value);
+            }
+            target[field] = value;
+        }
+        for (let input of editor.querySelectorAll('[data-arc-field]')) {
+            if (this.fieldChanged(input)) {
+                let id = input.closest('.character-arc-card').dataset.characterId;
+                let arc = this.storyData.characterArcs.get(id) ?? {};
+                arc[input.dataset.arcField] = input.value;
+                this.storyData.characterArcs.set(id, arc);
+            }
+        }
+        this.storyData.lastModified = Date.now();
+        this.storyData.wordCount = this.countWords(this.storyData.script || '');
+        this.storyData.pageCount = this.storyData.estimatedPages || Math.ceil(this.storyData.wordCount / 250);
     }
 
     /**
@@ -1465,6 +1480,8 @@ LOIS: Clark! Where have you been?"
 
             if (Object.keys(storyData).length > 0) {
                 this.storyData = { ...this.storyData, ...storyData };
+                this.storyData.characterArcs = new Map(storyData.characterArcs);
+                this.storyData.characterScreenTime = new Map(storyData.characterScreenTime);
             } else {
                 this.initializeStoryData();
             }
