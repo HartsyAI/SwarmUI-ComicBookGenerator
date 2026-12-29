@@ -228,6 +228,7 @@ class StoryManager extends BaseManager {
         this.log('Setting up story event handlers...');
 
         // Save buttons
+        this.main.eventManager.on('cbg-story-save', 'click', () => this.main.saveProject());
         this.main.eventManager.on('cbg-script-save', 'click', () => this.saveScript());
         this.main.eventManager.on('cbg-story-draft-llm', 'click', () => this.draftStoryWithAI());
     }
@@ -1290,7 +1291,8 @@ LOIS: Clark! Where have you been?"
      * <summary>Setup tab handlers</summary>
      */
     setupTabHandlers() {
-        const tabNav = document.querySelector('.tab-nav');
+        let editor = document.getElementById('cbg-story-settings-content');
+        const tabNav = editor.querySelector('.tab-nav');
         if (!tabNav) return;
 
         tabNav.addEventListener('click', async (e) => {
@@ -1304,13 +1306,13 @@ LOIS: Clark! Where have you been?"
             this.saveCurrentTabData();
 
             // Update active tab
-            document.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
+            tabNav.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
             tabBtn.classList.add('active');
 
             this.activeTab = newTab;
 
             // Render new tab content
-            const tabContent = document.querySelector('.tab-content');
+            const tabContent = editor.querySelector('.tab-content');
             if (tabContent) {
                 tabContent.innerHTML = await this.renderTabContent(newTab);
 
@@ -1319,9 +1321,7 @@ LOIS: Clark! Where have you been?"
                     enableSlidersIn(tabContent);
                 }
 
-                // Setup form handlers
-                this.setupFormFieldHandlers();
-                this.setupTabSpecificHandlers(newTab);
+                this.setupTabSpecificHandlers?.(newTab);
             }
         });
     }
@@ -1353,29 +1353,6 @@ LOIS: Clark! Where have you been?"
     }
 
     /**
-     * <summary>Setup form field handlers</summary>
-     */
-    setupFormFieldHandlers() {
-        const tabContent = document.querySelector('.tab-content');
-        if (!tabContent) return;
-
-        // Auto-save on form changes
-        const inputs = tabContent.querySelectorAll('input, textarea, select');
-        inputs.forEach(input => {
-            input.addEventListener('change', () => {
-                this.updateStoryFromForm();
-            });
-
-            // Real-time updates for text fields
-            if (input.type === 'text' || input.tagName === 'TEXTAREA') {
-                input.addEventListener('input', () => {
-                    this.debounce('story_form_update', () => this.updateStoryFromForm(), 500);
-                });
-            }
-        });
-    }
-
-    /**
      * <summary>Save script</summary>
      */
     async saveScript() {
@@ -1387,7 +1364,9 @@ LOIS: Clark! Where have you been?"
                 this.storyData.script = scriptEditor.value;
             }
 
-            await this.saveData();
+            if (!await this.main.saveProject()) {
+                return;
+            }
 
             // Update UI feedback
             const saveBtn = document.getElementById('cbg-script-save');
@@ -1419,7 +1398,13 @@ LOIS: Clark! Where have you been?"
             this.saveCurrentTabData();
 
             // Update project data
-            this.main.updateProjectData({ story: this.storyData });
+            this.main.updateProjectData({
+                story: {
+                    ...this.storyData,
+                    characterArcs: Array.from(this.storyData.characterArcs),
+                    characterScreenTime: Array.from(this.storyData.characterScreenTime)
+                }
+            });
 
             this.log('Story data saved successfully');
 
@@ -1437,22 +1422,40 @@ LOIS: Clark! Where have you been?"
         return false;
     }
 
-    /**
-     * <summary>Stub: persist data from the currently active tab into storyData</summary>
-     * Prevents save/render handlers from failing until full binding is implemented.
-     */
+    /** Capture the rendered story fields before saving or replacing the current tab. */
     saveCurrentTabData() {
-        try {
-            // Minimal safe update: bump lastModified and recompute light stats.
-            if (this.storyData) {
-                this.storyData.lastModified = Date.now();
-                this.storyData.wordCount = this.countWords(this.storyData.script || '');
-                this.storyData.pageCount = this.storyData.estimatedPages || Math.ceil((this.storyData.wordCount || 0) / 250);
-            }
-        } catch (e) {
-            // Non-fatal: keep as no-op
-            console.warn('[CBG:Story] saveCurrentTabData stub warning:', e);
+        let editor = document.getElementById('cbg-story-settings-content');
+        if (!editor || !this.storyData) {
+            return;
         }
+        let fields = {
+            'story-title': 'title', 'story-subtitle': 'subtitle', 'story-genre': 'genre', 'story-subgenres': 'subGenres',
+            'target-audience': 'targetAudience', 'age-rating': 'ageRating', 'estimated-pages': 'estimatedPages',
+            'publication-format': 'publicationFormat', 'story-logline': 'logline', 'story-synopsis': 'synopsis',
+            'story-themes': 'themes', 'story-tone': 'tone', 'external-conflict': 'externalConflict', 'internal-conflict': 'internalConflict'
+        };
+        let world = {
+            'timeframe': 'timeframe', 'primary-location': 'primaryLocation', 'world-rules': 'worldRules',
+            'social-system': 'socialSystem', 'culture': 'culture', 'technology-level': 'technology', 'world-history': 'history'
+        };
+        for (let [id, field] of Object.entries({ ...fields, ...world })) {
+            let input = editor.querySelector(`#cbg-${id}`);
+            if (!input) {
+                continue;
+            }
+            let target = world[id] ? this.storyData.setting : this.storyData;
+            let value = input.value;
+            if (field == 'themes' || field == 'subGenres') {
+                value = value.split(',').map(item => item.trim()).filter(Boolean);
+            }
+            else if (field == 'estimatedPages') {
+                value = Number(value);
+            }
+            target[field] = value;
+        }
+        this.storyData.lastModified = Date.now();
+        this.storyData.wordCount = this.countWords(this.storyData.script || '');
+        this.storyData.pageCount = this.storyData.estimatedPages || Math.ceil(this.storyData.wordCount / 250);
     }
 
     /**
@@ -1465,6 +1468,8 @@ LOIS: Clark! Where have you been?"
 
             if (Object.keys(storyData).length > 0) {
                 this.storyData = { ...this.storyData, ...storyData };
+                this.storyData.characterArcs = new Map(storyData.characterArcs);
+                this.storyData.characterScreenTime = new Map(storyData.characterScreenTime);
             } else {
                 this.initializeStoryData();
             }

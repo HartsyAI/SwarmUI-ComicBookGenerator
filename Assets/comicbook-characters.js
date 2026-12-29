@@ -217,16 +217,16 @@ class CharacterManager extends BaseManager {
         const age = character.age ? ` (${character.age})` : '';
 
         return `
-            <div class="cbg-char-card ${isSelected ? 'selected' : ''}" data-character-id="${character.id}">
+            <div class="cbg-char-card ${isSelected ? 'selected' : ''}" data-character-id="${escapeHtml(character.id)}">
                 <div class="character-profile-preview" style="position: relative;">
                     ${profileImage ?
-                `<img src="${profileImage}" alt="${escapeHtml(character.name)}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 0.4rem;">` :
+                `<img src="${escapeHtml(profileImage)}" alt="${escapeHtml(character.name)}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 0.4rem;">` :
                 `<div class="placeholder-avatar" style="display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text-color-soft); font-size: 2rem; background: ${roleColor}20;">
-                            ${this.getCharacterInitials(character.name)}
+                            ${escapeHtml(this.getCharacterInitials(character.name))}
                         </div>`
             }
                     <div class="character-role-badge" style="position: absolute; top: 4px; right: 4px; background: ${roleColor}; color: white; padding: 2px 6px; border-radius: 3px; font-size: 0.7rem; font-weight: 500;">
-                        ${character.role || 'Unknown'}
+                        ${escapeHtml(character.role || 'Unknown')}
                     </div>
                 </div>
                 <div class="character-info">
@@ -1339,7 +1339,8 @@ class CharacterManager extends BaseManager {
      * <summary>Setup tab handlers</summary>
      */
     setupTabHandlers() {
-        const tabNav = document.querySelector('.tab-nav');
+        let editor = document.getElementById('cbg-character-editor-content');
+        const tabNav = editor.querySelector('.tab-nav');
         if (!tabNav) return;
 
         tabNav.addEventListener('click', async (e) => {
@@ -1355,13 +1356,13 @@ class CharacterManager extends BaseManager {
             }
 
             // Update active tab
-            document.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
+            tabNav.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
             tabBtn.classList.add('active');
 
             this.activeTab = newTab;
 
             // Render new tab content
-            const tabContent = document.querySelector('.tab-content');
+            const tabContent = editor.querySelector('.tab-content');
             if (tabContent) {
                 tabContent.innerHTML = await this.renderTabContent(newTab);
 
@@ -1493,7 +1494,7 @@ class CharacterManager extends BaseManager {
      * <summary>Setup form field event handlers</summary>
      */
     setupFormFieldHandlers() {
-        const tabContent = document.querySelector('.tab-content');
+        const tabContent = document.querySelector('#cbg-character-editor-content .tab-content');
         if (!tabContent) return;
 
         // Auto-save on form changes
@@ -1642,6 +1643,9 @@ class CharacterManager extends BaseManager {
             return;
         }
 
+        if (this.selectedCharacter && this.characters.has(this.selectedCharacter.id)) {
+            this.updateCharacterFromForm();
+        }
         this.selectedCharacter = character;
         this.activeTab = 'basic'; // Reset to basic tab
 
@@ -1741,6 +1745,10 @@ class CharacterManager extends BaseManager {
 
             // Update all fields
             for (const [elementId, fieldName] of Object.entries(formFields)) {
+                // Fields in inactive tabs have no input. Keep their saved values.
+                if (!document.getElementById(elementId)) {
+                    continue;
+                }
                 const value = this.getFormValue(elementId);
                 if (value !== null && value !== undefined) {
                     this.selectedCharacter[fieldName] = value;
@@ -2162,15 +2170,9 @@ async testCharacterGeneration() {
         try {
             this.log('Saving current character...');
 
-            // Update from form first
-            this.updateCharacterFromForm();
-
-            // TODO: Save character to C# backend
-            // await genericRequest('SaveCharacter', { 
-            //     character: this.selectedCharacter 
-            // }, data => {
-            //     this.log('Character saved to backend:', data);
-            // });
+            if (!await this.main.saveProject()) {
+                return;
+            }
 
             // Update UI
             const saveBtn = document.getElementById('cbg-save-character');

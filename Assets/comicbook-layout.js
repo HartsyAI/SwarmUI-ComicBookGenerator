@@ -238,7 +238,11 @@ class LayoutManager extends BaseManager {
         this.main.eventManager.on('cbg-add-panel', 'click', () => this.addPanel());
 
         // Save page button
-        this.main.eventManager.on('cbg-save-page', 'click', () => this.savePage());
+        let savePage = document.getElementById('cbg-save-page');
+        if (savePage) {
+            savePage.disabled = !permissions.hasPermission('comicbook_layout');
+            this.main.eventManager.on('cbg-save-page', 'click', () => this.main.saveProject(false, true));
+        }
 
         // Keyboard shortcuts (document-level)
         document.addEventListener('keydown', (e) => {
@@ -999,7 +1003,7 @@ async renderCanvas() {
      */
     handleMouseUp(event) {
         if (this.isDragging || this.isResizing) {
-            this.saveState(); // Save for undo
+            this.saveState?.(); // Undo support is optional.
             this.renderCanvas(); // Re-render to update
         }
 
@@ -1179,7 +1183,7 @@ async renderCanvas() {
 
         currentPage.panels.push(newPanel);
         this.selectPanel(newPanel);
-        this.saveState();
+        this.saveState?.();
 
         this.persistLayoutOptional();
 
@@ -1209,7 +1213,7 @@ async renderCanvas() {
 
         currentPage.panels.push(newPanel);
         this.selectPanel(newPanel);
-        this.saveState();
+        this.saveState?.();
 
         this.persistLayoutOptional();
 
@@ -1310,7 +1314,7 @@ async renderCanvas() {
 
         currentPage.panels.push(duplicatePanel);
         this.selectPanel(duplicatePanel);
-        this.saveState();
+        this.saveState?.();
 
         this.persistLayoutOptional();
 
@@ -1335,7 +1339,7 @@ async renderCanvas() {
                 this.selectedPanel = null;
             }
 
-            this.saveState();
+            this.saveState?.();
             this.render();
 
             this.persistLayoutOptional();
@@ -1621,6 +1625,9 @@ async renderCanvas() {
      * <summary>Save all layout data</summary>
      */
     async saveData() {
+        if (!permissions.hasPermission('comicbook_layout')) {
+            return;
+        }
         try {
             this.log('Saving all layout data...');
 
@@ -1632,8 +1639,6 @@ async renderCanvas() {
             // Update project data
             this.main.updateProjectData({ layout: layoutData });
 
-            this.persistLayoutOptional(layoutData);
-
             this.log(`Saved ${this.pages.length} pages`);
 
         } catch (error) {
@@ -1644,16 +1649,11 @@ async renderCanvas() {
     /**
      * <summary>Safely persist layout to backend if available</summary>
      */
-    persistLayoutOptional(layoutData = null) {
-        try {
-            const payload = layoutData || { pages: this.pages, currentPage: this.currentPage };
-            if (typeof DataHelper?.save === 'function') {
-                DataHelper.save('UpdateLayout', payload);
-            }
-        } catch (e) {
-            // Non-blocking persistence failure
-            console.warn('[CBG:Layout] Failed to persist layout (optional):', e);
+    persistLayoutOptional() {
+        if (!permissions.hasPermission('comicbook_layout')) {
+            return;
         }
+        return this.main.saveProject(true, true);
     }
     /**
      * <summary>Load layout data</summary>
@@ -1664,7 +1664,7 @@ async renderCanvas() {
             this.log('Loading layout data...');
 
             if (layoutData.pages && layoutData.pages.length > 0) {
-                this.pages = layoutData.pages;
+                this.pages = structuredClone(layoutData.pages);
                 this.currentPage = layoutData.currentPage || 0;
             } else {
                 // Create default page if no data

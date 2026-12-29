@@ -310,9 +310,12 @@ class EventManager {
             }
         };
 
-        containerEl.addEventListener(event, delegatedHandler);
-
         const key = `${container}_${selector}_${event}`;
+        let existing = this.delegatedHandlers.get(key);
+        if (existing) {
+            existing.container.removeEventListener(existing.event, existing.handler);
+        }
+        containerEl.addEventListener(event, delegatedHandler);
         this.delegatedHandlers.set(key, {
             container: containerEl,
             event,
@@ -344,17 +347,17 @@ class DataHelper {
     /**
      * Save to backend
      */
-    static async save(endpoint, data) {
-        try {
-            if (typeof genericRequest === 'function') {
-                return await genericRequest(endpoint, data, (response) => response);
-            }
-            console.log(`TODO: Save to ${endpoint}`, data);
-            return { success: true };
-        } catch (e) {
-            console.error('[DataHelper.save] Failed:', e);
-            throw e;
-        }
+    static save(endpoint, data) {
+        return new Promise((resolve, reject) => {
+            genericRequest(endpoint, data, response => {
+                if (response?.success && response.revision) {
+                    resolve(response);
+                }
+                else {
+                    reject(new Error(translate('The server did not confirm the save.')));
+                }
+            }, 0, message => reject(new Error(message)));
+        });
     }
 
     /**
@@ -391,8 +394,9 @@ class DataHelper {
 class ComicBookGenerator {
     constructor() {
         this.debug = true;
-        this.currentMode = 'characters_mode';
+        this.currentMode = null;
         this.projectData = null;
+        this.saveQueue = Promise.resolve();
         this.isInitialized = false;
         this.managers = {};
         this.eventManager = new EventManager();
@@ -411,11 +415,11 @@ class ComicBookGenerator {
         return this.managers[key] || null;
     }
 
+    /** Load before installing timers or event handlers that can save the project. */
     async initialize() {
+        let existingProject = await DataManager.loadProject();
         try {
             console.log('[CBG] Initializing Comic Book Generator...');
-
-            const root = getRequiredElementById('comicbook-generator');
 
             // Initialize managers
             this.managers = {
@@ -458,11 +462,13 @@ class ComicBookGenerator {
             await Promise.all(Object.values(this.managers).map(m => m.initialize()));
 
             // Load or create project
-            await this.loadOrCreateProject();
+            this.loadOrCreateProject(existingProject);
 
             // Set initial mode
             await this.setActiveMode('characters_mode');
 
+            // Include manager defaults in the baseline so idle tabs never write blank projects.
+            this.savedSnapshot = await this.collectProject();
             this.isInitialized = true;
             console.log('[CBG] Comic Book Generator initialized successfully');
 
@@ -499,7 +505,7 @@ class ComicBookGenerator {
         }
 
         // Hide all modes
-        document.querySelectorAll('.mode-content').forEach(el => {
+        document.querySelectorAll('#comicbook-generator .mode-content').forEach(el => {
             el.classList.remove('active');
             el.style.display = 'none';
         });
@@ -519,9 +525,8 @@ class ComicBookGenerator {
         }
     }
 
-    async loadOrCreateProject() {
-        const existingProject = await DataHelper.load('GetLastProject');
-
+    /** Populate the managers from a loaded project or a new project shell. */
+    loadOrCreateProject(existingProject) {
         if (existingProject) {
             this.projectData = existingProject;
         } else {
@@ -557,37 +562,62 @@ class ComicBookGenerator {
         };
     }
 
-    async saveProject(isAutoSave = false) {
+    /** Collect the fields managed by each editor, ignoring timestamps for change detection. */
+    async collectProject() {
+        for (let manager of Object.values(this.managers)) {
+            await manager.saveData();
+        }
+        let { layout, ...project } = this.projectData;
+        return {
+            project: JSON.stringify(project, (key, value) => key == 'lastModified' || key == 'revision' ? undefined : value),
+            layout: JSON.stringify(layout)
+        };
+    }
+
+    /** Serialize saves so a delayed response cannot overwrite a more recent edit. */
+    saveProject(isAutoSave = false, layoutOnly = false) {
+        if (!this.isInitialized) {
+            return Promise.resolve(false);
+        }
+        this.saveQueue = this.saveQueue.then(() => this.writeProject(isAutoSave, layoutOnly));
+        return this.saveQueue;
+    }
+
+    /** Confirm each write before showing success or moving to the next revision. */
+    async writeProject(isAutoSave, layoutOnly) {
+        let statusEl = document.getElementById('cbg-save-status');
         try {
-            const statusEl = getRequiredElementById('cbg-save-status');
-            if (!isAutoSave && statusEl) {
-                statusEl.innerHTML = '<span class="cbg-spinner"></span>Saving...';
+            let revision = this.projectData.projectInfo.revision;
+            let result;
+            if (layoutOnly && revision) {
+                await this.managers.layout.saveData();
+                let layout = JSON.stringify(this.projectData.layout);
+                result = await DataHelper.save('UpdateLayout', { ...this.projectData.layout, revision });
+                this.savedSnapshot.layout = layout;
             }
-
-            // Gather data from all managers
-            for (const [key, manager] of Object.entries(this.managers)) {
-                if (manager.saveData) {
-                    await manager.saveData();
+            else {
+                let snapshot = await this.collectProject();
+                if (isAutoSave && snapshot.project == this.savedSnapshot.project && snapshot.layout == this.savedSnapshot.layout) {
+                    return true;
                 }
+                if (statusEl) {
+                    statusEl.textContent = translate('Saving...');
+                }
+                result = await this.managers.data.saveProject(this.projectData, isAutoSave);
+                this.savedSnapshot = snapshot;
             }
-
-            // TODO (C# backend): Implement 'SaveComicProject' endpoint and wire DataHelper.save to genericRequest.
-            // Example direct usage if bypassing DataHelper:
-            // await genericRequest('SaveComicProject', { projectData: this.projectData, isAutoSave });
-            await DataHelper.save('SaveComicProject', {
-                projectData: this.projectData,
-                isAutoSave
-            });
-
+            this.projectData.projectInfo.revision = result.revision;
             if (statusEl) {
-                statusEl.textContent = isAutoSave ? 'Auto-saved' : 'Saved';
-                if (!isAutoSave) {
-                    setTimeout(() => statusEl.textContent = 'Ready', 2000);
-                }
+                statusEl.textContent = layoutOnly ? translate('Layout saved') : translate(isAutoSave ? 'Auto-saved' : 'Saved');
             }
-
-        } catch (error) {
-            this.handleError('Save failed', error);
+            return true;
+        }
+        catch (error) {
+            if (statusEl) {
+                statusEl.textContent = translate('Save failed');
+            }
+            this.handleError(translate('Save failed'), error);
+            return false;
         }
     }
 
@@ -612,10 +642,19 @@ class ComicBookGenerator {
 window.ComicBookGenerator = ComicBookGenerator;
 
 /** The project request needs the new SwarmUI session, even if the page has a session cookie. */
-sessionReadyCallbacks.push(async () => {
-    if (window.comicBookGenerator || !document.getElementById('comicbook-generator') || !permissions.hasPermission('comicbook_project')) {
+sessionReadyCallbacks.push(async function initializeComicBook() {
+    if (window.comicBookGenerator || !document.getElementById('comicbook-generator')
+        || !permissions.hasPermission('view_extension_tab_comicbookgenerator,comicbook_project')) {
         return;
     }
-    window.comicBookGenerator = new ComicBookGenerator();
-    await window.comicBookGenerator.initialize();
+    let generator = new ComicBookGenerator();
+    window.comicBookGenerator = generator;
+    try {
+        await generator.initialize();
+    }
+    catch (error) {
+        window.comicBookGenerator = null;
+        document.getElementById('maintab_comicbookgenerator').addEventListener('shown.bs.tab', initializeComicBook, { once: true });
+        generator.handleError(translate('Could not load the comic project. Reopen the ComicBookGenerator tab to retry.'), error);
+    }
 });
